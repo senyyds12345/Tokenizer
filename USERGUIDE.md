@@ -22,6 +22,8 @@ int main() {
 }
 ```
 
+> **Lifetime**: the source string must outlive the token containers. Every `std::string_view` points into the source buffer.
+
 ## Inherit from the Parser class
 
 If you find the tokenizer function too low-level, you can inherit from the `Parser` class. It provides various helper methods that streamline the parsing process.
@@ -31,10 +33,14 @@ If you find the tokenizer function too low-level, you can inherit from the `Pars
 
 class MyClass : public Parser {
 public:
-    MyClass(const std::string& s) : Parser(s) {/*...*/}
+    MyClass(std::string s) : Parser(std::move(s)) {/*...*/}
     // ...
 };
 ```
+
+> **Note (v1.2.1)**: `Parser` takes `std::string` **by value** and moves it into the member. This accepts both lvalues and rvalues, with zero copy on rvalues.
+>
+> **Note**: `Parser` is non-copyable and non-movable. Both copy and move constructors/assignments are explicitly deleted, because internal `std::string_view` tokens point into the member `src`. Move would leave them dangling.
 
 # New Features in v1.1.0
 
@@ -45,6 +51,8 @@ This version introduces a complete implementation of the Shunting-yard dual-stac
 ### 2. Undefined Behavior (UB) Fix in ctype Functions
 
 Previously, passing a potentially negative `char` (from `std::string` indexing) directly into `isdigit` or `isspace` could cause undefined behavior. This has been fixed by rigorously casting arguments to `unsigned char` before type judgment.
+
+> **Note (v1.2.1)**: the hot-path character checks (`isSpace`, `isDigit`, `isAlpha`, `isAlnum`) are no longer `ctype` calls at all — they are inlined range comparisons. This eliminates both the UB and the function-call overhead.
 
 ### Usage Example: Expression Parser
 
@@ -123,8 +131,9 @@ public:
 # Utility Functions
 
 1. **Constructor**
-   `Parser(const std::string& src)`
+   `Parser(std::string src)`
    Initializes the parser with source code, runs tokenizer to fill `types` and `values` vectors.
+   Since v1.2.1, takes `std::string` by value and moves it into the member — accepts lvalues and rvalues, zero copy on rvalues.
 
 2. **eat**
    `void eat()`
@@ -151,7 +160,7 @@ public:
    Returns the token value at the specified index. Returns empty string if out of bounds.
 
 8. **getPos**
-   `size_t getPos()`
+   `size_t getPos() const`
    Returns the current parsing position.
 
 9. **peek**
@@ -212,7 +221,7 @@ void setVar(std::string name, Value val);
 
 ```cpp
 void setRoot(std::unique_ptr<ASTNode> r);
-const ASTNode* getRoot();
+const ASTNode* getRoot() const;
 ```
 
 Users implement their own `eval(const ASTNode*)` — the `AST` class does not define evaluation semantics.
@@ -235,3 +244,46 @@ public:
     }
 };
 ```
+
+# Performance (v1.2.1)
+
+## What changed
+
+- **Bucket-based operator lookup**: the original `wordTable` was scanned linearly on every token (31 comparisons). Now operators are grouped into 256 buckets indexed by their first character, so most tokens skip the operator table entirely, and operator tokens scan 1-3 entries instead of 31.
+- **Character checks inlined**: `isSpace`, `isDigit`, `isAlpha`, `isAlnum` are now pure range comparisons. No `<cctype>` function calls in the hot path, no `static_cast<unsigned char>` noise.
+- **Tokenizer reserve tuned**: `reserve(src.size() / 2)` prevents vector reallocation on large inputs.
+
+## Benchmarks
+
+Measured on Termux (Android, ARM64), GCC 14.2.1, `-O2 -std=c++20`.
+
+| Input | Size | Tokens | Speed |
+|-------|------|--------|-------|
+| C++ code (10K lines) | 255 KB | 70,001 | **164 MB/s** |
+| String-heavy | 32 KB | 4,001 | **430 MB/s** |
+| Real C++ snippet | 559 B | 184 | 108 MB/s |
+| Stress test (100K lines) | 2.62 MB | 700,001 | **152 MB/s** |
+
+Speed went from ~40 MB/s (v1.2.0) to **152-430 MB/s** — a **4x improvement**.
+
+## Memory
+
+- **Zero-copy**: token values are `std::string_view` into the source buffer.
+- **Per-token overhead**: ~18 bytes (16 bytes for `string_view` + 4 bytes for type tag + vector slack).
+- A 2.62 MB source produces 700K tokens with ~12 MB RSS growth.
+
+## Error handling
+
+`token::tokenizer` is marked `noexcept`. If the internal `std::vector` fails to allocate (i.e. `std::bad_alloc`), the process terminates immediately via `std::terminate`. This is intentional: out-of-memory is a fatal condition that the caller cannot meaningfully recover from.
+
+## Token correctness
+
+A strict test suite of **150 cases** covers:
+
+- All 36 `TokenType` values
+- Greedy matching (`<=` vs `<` + `=`, `<<` vs `<=`)
+- Negative number context (unary `-` vs binary `-`)
+- Real C++ code fragments (`if`, `for`, pointers, `std::cout`)
+- Boundary cases (empty input, unclosed strings, long tokens)
+
+All 150 pass.

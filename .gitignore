@@ -70,3 +70,5 @@ Testing/
 res.md
 Token测试.cpp
 TokenT
+性能测试.cpp
+bench

@@ -138,7 +138,7 @@ public:
         root = std::move(r);
     }
 
-    const ASTNode* getRoot() {
+    const ASTNode* getRoot() const {
         return root.get();
     }
 
@@ -186,43 +186,41 @@ private:
     size_t pos;
     Token token;
     const std::string& src;
-    static constexpr inline const std::array<OpEntry, 31> wordTable = {{
-        {">=", GE},
-        {"<=", LE},
-        {"!=", NE},
-        {"==", EQ},
-        {"::", SCO},
-        {"<<", SHLE},
-        {">>", SHRI},
-        {"&&", AND},
-        {"||", OR},
-        {"+", SUM},
-        {"*", MUL},
-        {"×", MUL},
-        {"÷", DEL},
-        {"|", BOR},
-        {"^", POW},
-        {"&", BAND},
-        {"/", DEL},
-        {"(", LP},
-        {")", RP},
-        {",", COM},
-        {".", PUN},
-        {"<", LT},
-        {"#", PRE},
-        {">", GT},
-        {"=", ASS},
-        {";", SEM},
-        {":", COL},
-        {"@", AT},
-        {"{", LCB},
-        {"}", RCB},
-        {"!", NOT}
-    }};
     static constexpr inline const std::array<char, 8> negCtx = {{
         '+', '-', '*', '/', '^',
         '(', ',', '='
     }};
+    static inline const auto buckets = []() {
+        static constexpr OpEntry entries[] = {
+            {">=", GE}, {"<=", LE}, {"!=", NE}, {"==", EQ},
+            {"::", SCO}, {"<<", SHLE}, {">>", SHRI},
+            {"&&", AND}, {"||", OR},
+            {"+", SUM}, {"*", MUL}, {"×", MUL}, {"÷", DEL},
+            {"|", BOR}, {"^", POW}, {"&", BAND}, {"/", DEL},
+            {"(", LP}, {")", RP}, {",", COM}, {".", PUN},
+            {"<", LT}, {"#", PRE}, {">", GT}, {"=", ASS},
+            {";", SEM}, {":", COL}, {"@", AT}, {"{", LCB},
+            {"}", RCB}, {"!", NOT}
+        };
+        std::array<std::vector<OpEntry>, 256> b;
+        for (const auto& e : entries)
+            if (!e.sym.empty())
+                b[(unsigned char)e.sym[0]].push_back(e);
+        return b;
+    }();
+    static bool isSpace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' ||
+               c == '\r' || c == '\f' || c == '\v';
+    }
+    static bool isDigit(char c) {
+        return c >= '0' && c <= '9';
+    }
+    static bool isAlpha(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    }
+    static bool isAlnum(char c) {
+        return isAlpha(c) || isDigit(c);
+    }
 public:
     Lexer(const std::string& src) : pos(0), src(src)
     {
@@ -231,7 +229,7 @@ public:
     }
     void parserNumber(int& count)
     {
-        while (pos < src.size() && (isdigit(static_cast<unsigned char>(src[pos])) || src[pos] == '.')) {
+        while (pos < src.size() && (isDigit(src[pos]) || src[pos] == '.')) {
             if (src[pos] == '.')
             {
                 count++;
@@ -249,7 +247,7 @@ public:
         // 这段逻辑从别的Lexer偷的(
         token.type = UNK;
         token.value = {};
-        while (pos < src.size() && isspace(static_cast<unsigned char>(src[pos]))) pos++;
+        while (pos < src.size() && isSpace(src[pos])) pos++;
         
         if (pos >= src.size())
         {
@@ -257,7 +255,7 @@ public:
             return &token;
         }
         
-        if (isdigit(static_cast<unsigned char>(src[pos])))
+        if (isDigit(src[pos]))
         {
             token.type = NUM;
             size_t start = pos;
@@ -267,11 +265,11 @@ public:
             return &token;
         }
         
-        if (pos < src.size() && (isalpha(static_cast<unsigned char>(src[pos])) || src[pos] == '_'))
+        if (pos < src.size() && (isAlpha(src[pos]) || src[pos] == '_'))
         {
             token.type = ENG;
             size_t start = pos;
-            while (isalnum(static_cast<unsigned char>(src[pos])) || src[pos] == '_')
+            while (isAlnum(src[pos]) || src[pos] == '_')
             {
                 pos++;
             }
@@ -307,7 +305,7 @@ public:
         
         if (pos < src.size() && src[pos] == '-')
         {
-            bool hasDigit = isdigit(static_cast<unsigned char>(src[pos + 1]));
+            bool hasDigit = isDigit(src[pos + 1]);
 
             if (!hasDigit) {
                 token.type = MIN;
@@ -319,7 +317,7 @@ public:
             bool isNegCtx = (pos == 0);
             if (!isNegCtx) {
                 size_t prev = pos - 1;
-                while (prev > 0 && isspace(static_cast<unsigned char>(src[prev])))
+                while (prev > 0 && isSpace(src[prev]))
                     prev--;
                 for (const char& ctx : negCtx) {
                     if (src[prev] == ctx) { isNegCtx = true; break; }
@@ -343,16 +341,18 @@ public:
         }
         const char* data = src.data();
         size_t len = src.size();
-        for (const auto& entry : this->wordTable) {
-            const std::string_view& symT = entry.sym;
-            size_t symLen = symT.size();
-            if (pos + symLen <= len && memcmp(data + pos, symT.data(), symLen) == 0) {
+        unsigned char c = static_cast<unsigned char>(src[pos]);
+        const auto& bucket = buckets[c];
+        for (const auto& entry : bucket) {
+            size_t symLen = entry.sym.size();
+            if (pos + symLen <= len && memcmp(data + pos, entry.sym.data(), symLen) == 0) {
                 token.type = entry.type;
-                token.value = symT;
+                token.value = entry.sym;
                 pos += symLen;
                 return &token;
             }
         }
+        token.type = UNK;
         token.value = std::string_view(&src[pos], 1);
         pos++;
         return &token;
@@ -362,7 +362,7 @@ public:
 // 提供给用户的基类 不是拿来直接用的
 class Parser {
 private:
-    const std::string& src;
+    std::string src;
     size_t pos;
 protected:
     std::stack<TokenType> ops;
@@ -458,9 +458,9 @@ public:
     std::vector<std::string_view> values;
     AST ast;
 
-    Parser(const std::string& src) : src(src), pos(0)
+    Parser(std::string src) : src(std::move(src)), pos(0)
     {
-        token::tokenizer(src, types, values);
+        token::tokenizer(this->src, types, values);
         cuTy = types[pos];
         cuVal = values[pos];
     }
@@ -585,6 +585,11 @@ public:
             default:  return -1;
         }
     }
+    
+    Parser(const Parser&) = delete;
+    Parser& operator=(const Parser&) = delete;
+    Parser(Parser&&) = delete;
+    Parser& operator=(Parser&&) = delete;
 };
 
 namespace token
@@ -592,6 +597,8 @@ namespace token
     template <typename T1, typename T2>
     void tokenizer(const std::string& src, T1& types, T2& values) noexcept
     {
+        types.reserve(src.size() / 2);
+        values.reserve(src.size() / 2);
         Lexer lex(src);
         Token* current;
         while (1)

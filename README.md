@@ -1,19 +1,21 @@
 # Tokenizer
 
-**[User Guide ->](./USERGUIDE.md)**
+**[User Guide <-](./USERGUIDE.md)**
 
-A high-performance, zero-copy C++20 lexer and expression parser toolkit. It tokenizes 200 lines of C++ code in 11 milliseconds, and provides an inheritable `Parser` base class with a built-in dual-stack expression evaluator plus a lightweight AST builder.
+A high-performance, zero-copy C++20 lexer and expression parser toolkit. It tokenizes C++ source at **152–430 MB/s** on mobile ARM64 hardware, and provides an inheritable `Parser` base class with a built-in dual-stack expression evaluator plus a lightweight AST builder.
 
 ## Features
 
 - **Zero-copy**: every token is a `std::string_view` pointing into the original source string.
 - **Header-only**: single `#include "Token.hpp"`, no external dependencies.
-- **Configurable**: add new operators by editing the `wordTable` array.
-- **Fast**: 11 ms for 200 lines of C++ code.
+- **Fast**: 152–430 MB/s throughput on Termux (Android, ARM64, GCC 14, `-O2`).
+- **Bucket-based operator lookup**: 256-bucket first-char index — most tokens skip the operator table entirely.
 - **C++20**: uses `constexpr`, `std::array`, `std::variant`, `std::string_view`.
 - **Dual-Stack Parser**: inheritable `Parser` class implementing the shunting-yard algorithm.
 - **AST Builder**: `AST` class with factory methods and variable environment, ready for user-defined evaluation.
 - **Type-safe values**: `std::variant<double, std::string, bool>` for runtime values.
+- **150-case strict test suite**: all 36 `TokenType` values, greedy matching, negative context, real C++ fragments.
+- **Fail-fast on OOM**: `token::tokenizer` is `noexcept`; allocation failure terminates the process.
 
 ## Quick Start
 
@@ -49,7 +51,9 @@ std::vector<std::string_view> values;
 token::tokenizer(src, types, values);
 ```
 
-**Note**: the source string must outlive the token stream. All `std::string_view` values point into it.
+**Lifetime**: the source string must outlive the token stream. All `std::string_view` values point into it.
+
+**Error handling**: `token::tokenizer` is marked `noexcept`. If `std::vector` allocation fails, the process is terminated via `std::terminate`. Out-of-memory is treated as a fatal condition that cannot be meaningfully recovered from.
 
 ### 2. Dual-Stack Expression Parser
 
@@ -84,6 +88,8 @@ public:
     }
 };
 ```
+
+**Parser is non-copyable and non-movable.** Both copy and move constructors/assignments are explicitly deleted. This is intentional — internal `std::string_view` tokens point into the member `src`, and any move would leave them dangling.
 
 Stack operations available inside `Rule::action`:
 
@@ -136,23 +142,36 @@ AND, OR, AT, BAND, BOR, UNK
 
 ## Performance
 
-| Input | Time |
-|-------|------|
-| 70 lines smali | 0.014 s |
-| 200 lines C++ | 0.011 s |
+Measured on Termux (Android, ARM64), GCC 14.2.1, `-O2 -std=c++20`.
+
+| Input | Size | Tokens | Speed |
+|-------|------|--------|-------|
+| C++ code (10K lines) | 255 KB | 70,001 | **164 MB/s** |
+| String-heavy | 32 KB | 4,001 | **430 MB/s** |
+| Real C++ snippet | 559 B | 184 | 108 MB/s |
+| Stress test (100K lines) | 2.62 MB | 700,001 | **152 MB/s** |
+
+Memory: ~18 bytes per token (16 bytes `string_view` + 4 bytes type tag + vector slack). Zero-copy — token values are `std::string_view` into the source buffer.
 
 ## Extending
 
-Add new operators in two places:
+Add a new operator in two places:
 
-1. Add to the `TokenType` enum.
-2. Add to the `wordTable` array:
+1. Add a new entry to the `TokenType` enum.
+2. Add to the `entries` array inside the `buckets` lambda in the `Lexer` class:
 
 ```cpp
-{"&&", AND}
+static inline const auto buckets = []() {
+    static constexpr OpEntry entries[] = {
+        {">=", GE},
+        {"&&", AND},
+        // add your operator here
+    };
+    // ...
+}();
 ```
 
-**Important**: longer symbols must come before shorter ones (e.g. `"::"` before `":"`).
+**Important**: longer symbols must come before shorter ones (e.g. `"::"` before `":"`). Operators are grouped into 256 buckets by their first character, so lookup only scans 1–3 entries instead of the whole table.
 
 ## Requirements
 
