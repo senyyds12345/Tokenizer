@@ -1,0 +1,25 @@
+name: Advice
+description: Ask about usage, design, or direction
+title: "[Advice] "
+labels: ["question"]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+      description: Be specific. Vague questions get vague answers.
+    validations:
+      required: true
+
+  - type: textarea
+    id: tried
+    attributes:
+      label: What you've tried
+      description: Code you wrote, docs you read, experiments that failed.
+      render: cpp
+
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      placeholder: v2.0.0-pre.1
